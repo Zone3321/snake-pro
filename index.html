@@ -1,0 +1,885 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>🐍 贪吃蛇 PRO</title>
+  <script>p5.disableFriendlyErrors = true;</script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.11.3/p5.min.js"></script>
+  <style>
+    html, body { margin: 0; padding: 0; overflow: hidden; background: #0a0a18; }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+<script>
+// ═══════════════════════════════════════════
+//  CONFIG
+// ═══════════════════════════════════════════
+const GRID   = 22;
+const COLS   = 28;
+const ROWS   = 22;
+const BASE_SPEED = 8;
+const OFFSET_Y = 52;
+const CANVAS_W = COLS * GRID;
+const CANVAS_H = ROWS * GRID + OFFSET_Y + 28;
+
+// ═══════════════════════════════════════════
+//  PALETTE
+// ═══════════════════════════════════════════
+const P = {
+  bg:         '#080818',
+  grid:       'rgba(20,28,60,0.3)',
+  border:     'rgba(50,65,120,0.6)',
+  title:      '#ffffff',
+  subtitle:   '#8899cc',
+  score:      '#ccddff',
+  highscore:  '#8899bb',
+  buttonIdle: '#1a1a3a',
+  buttonHov:  '#2a2a5a',
+  buttonText: '#aabbdd',
+  accent1:    '#00ff88',
+  accent2:    '#ff4477',
+  accent3:    '#ffcc44',
+  accent4:    '#44aaff',
+  snakeHead:  '#00ff88',
+  snakeBody:  ['#00ff88','#00dd66','#00bb44','#009933','#007722'],
+  snakeGlow:  'rgba(0,255,136,0.3)',
+  player2H:   '#44aaff',
+  player2B:   ['#44aaff','#3399ee','#2288dd','#1177cc','#0066bb'],
+  player2G:   'rgba(68,170,255,0.3)',
+  food:       '#ff4477',
+  foodGlow:   'rgba(255,68,119,0.5)',
+  gold:       '#ffcc44',
+  goldGlow:   'rgba(255,204,68,0.6)',
+  slow:       '#44aaff',
+  slowGlow:   'rgba(68,170,255,0.5)',
+  speed:      '#cc66ff',
+  speedGlow:  'rgba(204,102,255,0.5)',
+  ghost:      '#aaffff',
+  ghostGlow:  'rgba(170,255,255,0.5)',
+  obstacle:   '#3a3050',
+  obstacleG:  'rgba(58,48,80,0.4)',
+  over:       '#ff4477',
+  hint:       '#556688',
+  dimBg:      'rgba(0,0,0,0.7)',
+};
+
+// ═══════════════════════════════════════════
+//  GAME STATE
+// ═══════════════════════════════════════════
+let state;            // 'menu' | 'playing' | 'paused' | 'dead'
+let mode;             // 'classic' | 'obstacle' | 'portal' | 'versus'
+let snake, snake2, direction, direction2, nextDir, nextDir2;
+let foods = [];       // [{x,y,type}]
+let obstacles = [];
+let particles = [];
+let score, score2, highScore = {};
+let speed, speed2;
+let moveTimer, moveTimer2;
+let shakeTimer;
+let powerUp;          // player1 buff
+let powerUp2;         // player2 buff
+let foodPulse;
+let selectedMode = 0;
+let showTutorial = true;
+let tutorialAlpha = 0;
+
+// ═══════════════════════════════════════════
+//  PARTICLE
+// ═══════════════════════════════════════════
+class Particle {
+  constructor(x, y, col) {
+    this.pos = createVector(x, y);
+    this.vel = p5.Vector.random2D().mult(random(2, 9));
+    this.life = 1;
+    this.decay = random(0.02, 0.07);
+    this.color = col || random([P.food, P.gold, P.accent4, '#ffffff']);
+    this.size = random(3, 9);
+  }
+  update() { this.pos.add(this.vel); this.vel.mult(0.93); this.life -= this.decay; this.size *= 0.97; }
+  display() {
+    const a = this.life * 255;
+    const c = color(this.color); c.setAlpha(a); noStroke(); fill(c);
+    ellipse(this.pos.x, this.pos.y, this.size);
+    const gc = color(this.color); gc.setAlpha(a * 0.22); fill(gc);
+    ellipse(this.pos.x, this.pos.y, this.size * 3);
+  }
+  dead() { return this.life <= 0; }
+}
+
+function burst(x, y, n, col) {
+  for (let i = 0; i < n; i++) particles.push(new Particle(x, y, col));
+}
+
+// ═══════════════════════════════════════════
+//  SNAKE FACTORY
+// ═══════════════════════════════════════════
+function makeSnake(cx, cy, dir) {
+  const s = [];
+  for (let i = 0; i < 3; i++) s.push(createVector(cx - i * dir.x, cy - i * dir.y));
+  return s;
+}
+
+// ═══════════════════════════════════════════
+//  FREE CELL CHECK
+// ═══════════════════════════════════════════
+function isFree(x, y) {
+  for (let s of snake) if (s.x === x && s.y === y) return false;
+  if (snake2) for (let s of snake2) if (s.x === x && s.y === y) return false;
+  for (let f of foods) if (f.x === x && f.y === y) return false;
+  for (let o of obstacles) if (o.x === x && o.y === y) return false;
+  return true;
+}
+
+// ═══════════════════════════════════════════
+//  SPAWN FOOD
+// ═══════════════════════════════════════════
+function spawnFood(type) {
+  // Determine type by probabilities
+  if (!type) {
+    const r = random();
+    if (r < 0.10) type = 'gold';
+    else if (r < 0.17) type = 'slow';
+    else if (r < 0.22) type = 'speed';
+    else if (r < 0.25) type = 'ghost';
+    else type = 'normal';
+  }
+  let pos;
+  let tries = 0;
+  do {
+    pos = createVector(floor(random(COLS)), floor(random(ROWS)));
+    tries++;
+  } while (!isFree(pos.x, pos.y) && tries < 200);
+  if (tries >= 200) {
+    // fallback: scan until free cell found
+    for (let x = 0; x < COLS; x++)
+      for (let y = 0; y < ROWS; y++)
+        if (isFree(x, y)) { pos = createVector(x, y); break; }
+  }
+  return { x: pos.x, y: pos.y, type, timer: 300 };
+}
+
+// ═══════════════════════════════════════════
+//  SPAWN OBSTACLES
+// ═══════════════════════════════════════════
+function spawnObstacles(count) {
+  obstacles = [];
+  for (let i = 0; i < count; i++) {
+    let pos;
+    let tries = 0;
+    do {
+      pos = createVector(floor(random(1, COLS - 1)), floor(random(1, ROWS - 1)));
+      tries++;
+    } while (!isFree(pos.x, pos.y) && tries < 300);
+    if (tries < 300) obstacles.push({ x: pos.x, y: pos.y });
+  }
+}
+
+// ═══════════════════════════════════════════
+//  RESET
+// ═══════════════════════════════════════════
+function resetGame() {
+  const c1x = floor(COLS / 4);
+  const c2x = floor(COLS * 3 / 4);
+  const cy = floor(ROWS / 2);
+
+  snake = makeSnake(c1x, cy, createVector(1, 0));
+  direction = createVector(1, 0);
+  nextDir = createVector(1, 0);
+  speed = BASE_SPEED;
+  moveTimer = 0;
+  powerUp = null;
+  foods = [spawnFood('normal')];
+  particles = [];
+  score = 0;
+  shakeTimer = 0;
+
+  if (mode === 'versus') {
+    snake2 = makeSnake(c2x, cy, createVector(-1, 0));
+    direction2 = createVector(-1, 0);
+    nextDir2 = createVector(-1, 0);
+    speed2 = BASE_SPEED;
+    moveTimer2 = 0;
+    powerUp2 = null;
+    score2 = 0;
+  } else {
+    snake2 = null;
+  }
+
+  if (mode === 'obstacle') {
+    spawnObstacles(8);
+  } else {
+    obstacles = [];
+  }
+
+  state = 'playing';
+  showTutorial = true;
+  tutorialAlpha = 1;
+}
+
+// ═══════════════════════════════════════════
+//  SETUP
+// ═══════════════════════════════════════════
+function setup() {
+  pixelDensity(1);
+  createCanvas(CANVAS_W, CANVAS_H);
+  colorMode(RGB, 255, 255, 255, 255);
+  textFont('monospace');
+
+  // Load high scores
+  highScore = {
+    classic: parseInt(localStorage.getItem('snake_HC_classic') || '0'),
+    obstacle: parseInt(localStorage.getItem('snake_HC_obstacle') || '0'),
+    portal: parseInt(localStorage.getItem('snake_HC_portal') || '0'),
+  };
+
+  state = 'menu';
+  mode = 'classic';
+}
+
+// ═══════════════════════════════════════════
+//  DRAW
+// ═══════════════════════════════════════════
+function draw() {
+  if (state === 'menu') {
+    drawMenu();
+    return;
+  }
+
+  // ── Background ──
+  background(P.bg);
+  drawGrid();
+
+  if (state === 'dead') shakeTimer = max(0, shakeTimer - 0.06);
+  const sx = shakeTimer > 0 ? random(-6, 6) * shakeTimer : 0;
+  const sy = shakeTimer > 0 ? random(-6, 6) * shakeTimer : 0;
+
+  push();
+  translate(sx, OFFSET_Y + sy);
+
+  // Obstacles
+  for (let o of obstacles) {
+    const ox = o.x * GRID, oy = o.y * GRID;
+    fill(P.obstacle);
+    stroke(P.obstacle);
+    strokeWeight(1);
+    rect(ox + 3, oy + 3, GRID - 6, GRID - 6, 4);
+    // inner cross
+    stroke(P.bg);
+    strokeWeight(1.5);
+    line(ox + GRID * 0.3, oy + GRID * 0.3, ox + GRID * 0.7, oy + GRID * 0.7);
+    line(ox + GRID * 0.7, oy + GRID * 0.3, ox + GRID * 0.3, oy + GRID * 0.7);
+  }
+
+  // Foods
+  foodPulse = sin(frameCount * 0.07) * 0.5 + 0.5;
+  for (let f of foods) {
+    drawFoodItem(f);
+    f.timer--;
+    if (f.timer < 0 && f.type !== 'normal') {
+      // Expired special food — replace with normal
+      const idx = foods.indexOf(f);
+      if (idx >= 0) foods.splice(idx, 1);
+      if (foods.length < 1) foods.push(spawnFood('normal'));
+    }
+  }
+
+  // Ensure at least 1 normal food
+  if (!foods.some(f => f.type === 'normal')) foods.push(spawnFood('normal'));
+  // Trim excess
+  while (foods.length > 3) foods.splice(foods.length - 1, 1);
+
+  // Snake 1
+  drawSnake(snake, direction, 0);
+
+  // Snake 2 (versus)
+  if (mode === 'versus' && snake2) drawSnake(snake2, direction2, 1);
+
+  // Particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    particles[i].update(); particles[i].display();
+    if (particles[i].dead()) particles.splice(i, 1);
+  }
+
+  pop();
+
+  // HUD
+  drawHUD();
+
+  // Game over / paused overlay
+  if (state === 'dead') drawGameOver();
+  if (state === 'paused') drawPaused();
+
+  // Update
+  if (state === 'playing') updateGame();
+}
+
+// ═══════════════════════════════════════════
+//  DRAW FOOD ITEM
+// ═══════════════════════════════════════════
+function drawFoodItem(f) {
+  const cx = f.x * GRID + GRID / 2, cy = f.y * GRID + GRID / 2;
+  let mainColor, glowColor, icon, sizeMult;
+
+  const fading = f.timer < 60 ? map(f.timer, 0, 60, 0.3, 1) : 1;
+
+  switch (f.type) {
+    case 'normal':
+      mainColor = P.food; glowColor = P.foodGlow; icon = '●'; sizeMult = 1;
+      break;
+    case 'gold':
+      mainColor = P.gold; glowColor = P.goldGlow; icon = '★'; sizeMult = 1.2;
+      break;
+    case 'slow':
+      mainColor = P.slow; glowColor = P.slowGlow; icon = '❄'; sizeMult = 1.1;
+      break;
+    case 'speed':
+      mainColor = P.speed; glowColor = P.speedGlow; icon = '⚡'; sizeMult = 1.1;
+      break;
+    case 'ghost':
+      mainColor = P.ghost; glowColor = P.ghostGlow; icon = '👻'; sizeMult = 1.15;
+      break;
+    default:
+      mainColor = P.food; glowColor = P.foodGlow; icon = '●'; sizeMult = 1;
+  }
+
+  const pulse = f.type === 'gold' ? sin(frameCount * 0.1) * 0.4 + 0.5 : foodPulse;
+  const r = GRID * 0.35 * sizeMult + pulse * 2;
+
+  // Glow
+  noStroke();
+  for (let i = 3; i >= 0; i--) {
+    const gc = color(mainColor); gc.setAlpha((35 - i * 7) * fading); fill(gc);
+    ellipse(cx, cy, r * 2 + i * 7);
+  }
+  // Body
+  const bc = color(mainColor); bc.setAlpha(255 * fading); fill(bc);
+  ellipse(cx, cy, r * 2);
+  // Highlight
+  fill(255, 255, 255, (140 + pulse * 60) * fading);
+  ellipse(cx - r * 0.3, cy - r * 0.3, r * 0.65);
+  // Icon
+  fill(255, 255, 255, 200 * fading);
+  textAlign(CENTER, CENTER);
+  textSize(GRID * 0.5 * sizeMult);
+  text(icon, cx, cy + 1);
+}
+
+// ═══════════════════════════════════════════
+//  DRAW SNAKE
+// ═══════════════════════════════════════════
+function drawSnake(sn, dir, player) {
+  const len = sn.length;
+  const bodyColors = player === 0 ? P.snakeBody : P.player2B;
+  const glowCol = player === 0 ? P.snakeGlow : P.player2G;
+  const headCol = player === 0 ? P.snakeHead : P.player2H;
+
+  // Glow
+  noStroke();
+  const gc = color(glowCol);
+  for (let i = len - 1; i >= 0; i--) {
+    const s = sn[i];
+    fill(gc);
+    ellipse(s.x * GRID + GRID / 2, s.y * GRID + GRID / 2, GRID * 1.4);
+  }
+
+  // Body segments
+  for (let i = len - 1; i >= 0; i--) {
+    const s = sn[i];
+    const t = i / max(len - 1, 1);
+    const colIdx = floor(t * (bodyColors.length - 1));
+    const c = color(bodyColors[colIdx]);
+    const alpha = map(t, 0, 1, 255, 140);
+    c.setAlpha(alpha);
+    const pad = map(t, 0, 1, 2.5, 5.5);
+    const rr = map(t, 0, 1, GRID * 0.38, GRID * 0.22);
+    fill(c); noStroke();
+    rect(s.x * GRID + pad, s.y * GRID + pad, GRID - pad * 2, GRID - pad * 2, rr);
+  }
+
+  // Head eyes
+  const head = sn[0];
+  const hx = head.x * GRID + GRID / 2;
+  const hy = head.y * GRID + GRID / 2;
+  const eo = GRID * 0.22;
+  const er = GRID * 0.09;
+  let e1, e2;
+  if (dir.x === 1)       { e1 = [hx + eo, hy - eo]; e2 = [hx + eo, hy + eo]; }
+  else if (dir.x === -1) { e1 = [hx - eo, hy - eo]; e2 = [hx - eo, hy + eo]; }
+  else if (dir.y === -1) { e1 = [hx - eo, hy - eo]; e2 = [hx + eo, hy - eo]; }
+  else                   { e1 = [hx - eo, hy + eo]; e2 = [hx + eo, hy + eo]; }
+  for (let [ex, ey] of [e1, e2]) {
+    fill(255); noStroke(); ellipse(ex, ey, er * 2.5);
+    fill(10, 10, 30); ellipse(ex, ey, er * 1.3);
+  }
+}
+
+// ═══════════════════════════════════════════
+//  GRID
+// ═══════════════════════════════════════════
+function drawGrid() {
+  stroke(P.grid); strokeWeight(0.5);
+  for (let x = 0; x <= COLS; x++) line(x * GRID, OFFSET_Y, x * GRID, OFFSET_Y + ROWS * GRID);
+  for (let y = 0; y <= ROWS; y++) line(0, OFFSET_Y + y * GRID, CANVAS_W, OFFSET_Y + y * GRID);
+  noFill(); strokeWeight(2); stroke(P.border);
+  rect(0, OFFSET_Y, CANVAS_W, ROWS * GRID);
+}
+
+// ═══════════════════════════════════════════
+//  HUD
+// ═══════════════════════════════════════════
+function drawHUD() {
+  noStroke(); fill(8, 10, 26, 220); rect(0, 0, CANVAS_W, OFFSET_Y);
+
+  const modeLabels = { classic: '经典', obstacle: '障碍', portal: '穿墙', versus: '对战' };
+  textAlign(LEFT, CENTER); textSize(13);
+  fill(P.subtitle);
+  text(`模式: ${modeLabels[mode] || mode}`, 16, 26);
+
+  textAlign(RIGHT, CENTER);
+  text(`🏆 ${highScore[mode] || 0}`, CANVAS_W - 16, 26);
+
+  if (mode === 'versus') {
+    textAlign(CENTER, CENTER); textSize(18);
+    fill(P.snakeHead); text(`P1: ${score}`, CANVAS_W * 0.3, 26);
+    fill(P.player2H);   text(`P2: ${score2}`, CANVAS_W * 0.7, 26);
+  } else {
+    textAlign(CENTER, CENTER); textSize(20);
+    fill(P.score); text(`🍎 ${score}`, CANVAS_W / 2, 26);
+  }
+
+  // Power-up indicator
+  if (powerUp) {
+    textAlign(LEFT, CENTER); textSize(11);
+    fill(P.gold);
+    text(`${powerUp.type} ${ceil(powerUp.timer)}s`, 16, OFFSET_Y - 14);
+  }
+  if (powerUp2 && mode === 'versus') {
+    textAlign(RIGHT, CENTER); textSize(11);
+    fill(P.gold);
+    text(`P2 ${powerUp2.type} ${ceil(powerUp2.timer)}s`, CANVAS_W - 16, OFFSET_Y - 14);
+  }
+
+  // Tutorial hint
+  if (showTutorial && tutorialAlpha > 0.01) {
+    tutorialAlpha *= 0.995;
+    fill(255, 255, 200, tutorialAlpha * 120);
+    textAlign(CENTER, CENTER); textSize(12);
+    const hint = mode === 'versus'
+      ? 'P1: WASD | P2: 方向键 | 空格暂停 | R重开'
+      : 'WASD/方向键 移动 | 空格 暂停 | R 重开';
+    text(hint, CANVAS_W / 2, OFFSET_Y - 11);
+  }
+
+  // Bottom bar
+  fill(8, 10, 26, 220); rect(0, OFFSET_Y + ROWS * GRID, CANVAS_W, 28);
+  fill(P.hint); textSize(11); textAlign(CENTER, CENTER);
+  text('按 ESC 返回主菜单', CANVAS_W / 2, OFFSET_Y + ROWS * GRID + 14);
+}
+
+// ═══════════════════════════════════════════
+//  UPDATE
+// ═══════════════════════════════════════════
+function updateGame() {
+  moveTimer += deltaTime / 1000;
+  const interval = 1 / speed;
+
+  while (moveTimer >= interval) {
+    moveTimer -= interval;
+    direction = nextDir.copy();
+    doStep(snake, direction, 0);
+  }
+
+  if (mode === 'versus') {
+    moveTimer2 += deltaTime / 1000;
+    const i2 = 1 / speed2;
+    while (moveTimer2 >= i2) {
+      moveTimer2 -= i2;
+      direction2 = nextDir2.copy();
+      doStep(snake2, direction2, 1);
+    }
+  }
+
+  // Update power-ups
+  if (powerUp) {
+    powerUp.timer -= deltaTime / 1000;
+    if (powerUp.timer <= 0) powerUp = null;
+  }
+  if (powerUp2) {
+    powerUp2.timer -= deltaTime / 1000;
+    if (powerUp2.timer <= 0) powerUp2 = null;
+  }
+}
+
+function doStep(sn, dir, player) {
+  const newHead = sn[0].copy().add(dir);
+
+  // Wall check
+  if (mode === 'portal') {
+    newHead.x = ((newHead.x % COLS) + COLS) % COLS;
+    newHead.y = ((newHead.y % ROWS) + ROWS) % ROWS;
+  } else {
+    if (newHead.x < 0 || newHead.x >= COLS || newHead.y < 0 || newHead.y >= ROWS) {
+      die(player); return;
+    }
+  }
+
+  // Obstacle check
+  for (let o of obstacles) {
+    if (o.x === newHead.x && o.y === newHead.y) { die(player); return; }
+  }
+
+  // Self collision
+  for (let s of sn) {
+    if (s.x === newHead.x && s.y === newHead.y) { die(player); return; }
+  }
+
+  // Other snake collision (versus)
+  if (mode === 'versus') {
+    const other = player === 0 ? snake2 : snake;
+    if (other) {
+      for (let s of other) {
+        if (s.x === newHead.x && s.y === newHead.y) { die(player); return; }
+      }
+    }
+  }
+
+  sn.unshift(newHead);
+
+  // Food check
+  let ate = false;
+  for (let i = foods.length - 1; i >= 0; i--) {
+    const f = foods[i];
+    if (f.x === newHead.x && f.y === newHead.y) {
+      const fx = f.x * GRID + GRID / 2, fy = f.y * GRID + GRID / 2;
+
+      switch (f.type) {
+        case 'normal':
+          if (player === 0) score++;
+          else score2++;
+          burst(fx, fy, 12, P.food);
+          break;
+        case 'gold':
+          if (player === 0) score += 3;
+          else score2 += 3;
+          burst(fx, fy, 20, P.gold);
+          break;
+        case 'slow':
+          if (player === 0) { speed = max(3, speed - 3); powerUp = { type: '🐢减速', timer: 3 }; }
+          else { speed2 = max(3, speed2 - 3); powerUp2 = { type: '🐢减速', timer: 3 }; }
+          burst(fx, fy, 10, P.slow);
+          break;
+        case 'speed':
+          if (player === 0) { speed = min(25, speed + 4); powerUp = { type: '⚡加速', timer: 2 }; }
+          else { speed2 = min(25, speed2 + 4); powerUp2 = { type: '⚡加速', timer: 2 }; }
+          burst(fx, fy, 14, P.speed);
+          break;
+        case 'ghost':
+          if (player === 0) powerUp = { type: '👻穿墙', timer: 4 };
+          else powerUp2 = { type: '👻穿墙', timer: 4 };
+          burst(fx, fy, 10, P.ghost);
+          // Remove some obstacles temporarily
+          if (mode === 'obstacle' && obstacles.length > 2) {
+            obstacles.splice(floor(random(obstacles.length)), 1);
+          }
+          break;
+      }
+
+      foods.splice(i, 1);
+      // Spawn new
+      if (foods.length < 2) foods.push(spawnFood());
+      // Every 5 score, add obstacle in obstacle mode
+      const s = player === 0 ? score : score2;
+      if (mode === 'obstacle' && s > 0 && s % 5 === 0 && obstacles.length < 20) {
+        obstacles.push({ x: floor(random(1, COLS - 1)), y: floor(random(1, ROWS - 1)) });
+      }
+
+      ate = true;
+    }
+  }
+
+  if (!ate) sn.pop();
+
+  // Score speed ramp (only for normal eating)
+  if (player === 0) {
+    speed = BASE_SPEED + score * 0.35;
+    if (powerUp) speed = max(speed, 4);
+  } else {
+    speed2 = BASE_SPEED + score2 * 0.35;
+    if (powerUp2) speed2 = max(speed2, 4);
+  }
+}
+
+// ═══════════════════════════════════════════
+//  DIE
+// ═══════════════════════════════════════════
+function die(player) {
+  shakeTimer = 1;
+  if (mode === 'versus' && state === 'playing') {
+    // In versus, first to die loses
+    state = 'dead';
+    const h = player === 0 ? snake[0] : snake2[0];
+    burst(h.x * GRID + GRID / 2, h.y * GRID + GRID / 2, 35);
+
+    // Save high score
+    const s = mode === 'versus' ? max(score, score2) : score;
+    if (s > (highScore[mode] || 0)) {
+      highScore[mode] = s;
+      try { localStorage.setItem(`snake_HC_${mode}`, s); } catch (e) {}
+    }
+  } else if (mode !== 'versus') {
+    state = 'dead';
+    const h = snake[0];
+    burst(h.x * GRID + GRID / 2, h.y * GRID + GRID / 2, 40);
+
+    if (score > (highScore[mode] || 0)) {
+      highScore[mode] = score;
+      try { localStorage.setItem(`snake_HC_${mode}`, score); } catch (e) {}
+    }
+  }
+}
+
+// ═══════════════════════════════════════════
+//  GAME OVER OVERLAY
+// ═══════════════════════════════════════════
+function drawGameOver() {
+  const cy = OFFSET_Y + ROWS * GRID / 2;
+  noStroke(); fill(P.dimBg); rect(0, OFFSET_Y, CANVAS_W, ROWS * GRID);
+
+  textAlign(CENTER, CENTER);
+  textSize(40); fill(P.over); text('游戏结束', CANVAS_W / 2, cy - 40);
+
+  if (mode === 'versus') {
+    const winner = score > score2 ? 'P1 🏆' : score2 > score ? 'P2 🏆' : '平局 🤝';
+    textSize(22); fill(P.accent1);
+    text(`胜者: ${winner}`, CANVAS_W / 2, cy);
+    textSize(16); fill(P.score);
+    text(`P1: ${score}  |  P2: ${score2}`, CANVAS_W / 2, cy + 30);
+  } else {
+    textSize(24); fill(P.score);
+    text(`得分: ${score}`, CANVAS_W / 2, cy);
+    if (score >= (highScore[mode] || 0) && score > 0) {
+      textSize(15); fill(P.gold); text('🎉 新纪录！', CANVAS_W / 2, cy + 30);
+    }
+  }
+
+  textSize(14); fill(P.hint);
+  text('按 R/空格 重开 | ESC 返回菜单', CANVAS_W / 2, cy + 60);
+}
+
+// ═══════════════════════════════════════════
+//  PAUSED
+// ═══════════════════════════════════════════
+function drawPaused() {
+  noStroke(); fill(P.dimBg); rect(0, OFFSET_Y, CANVAS_W, ROWS * GRID);
+  textAlign(CENTER, CENTER);
+  textSize(32); fill('#ffcc44');
+  text('⏸ 已暂停', CANVAS_W / 2, OFFSET_Y + ROWS * GRID / 2);
+  textSize(13); fill(P.hint);
+  text('空格继续 | ESC 返回菜单', CANVAS_W / 2, OFFSET_Y + ROWS * GRID / 2 + 30);
+}
+
+// ═══════════════════════════════════════════
+//  MENU
+// ═══════════════════════════════════════════
+function drawMenu() {
+  background(P.bg);
+
+  // Animated grid background
+  stroke(P.grid); strokeWeight(0.5);
+  for (let x = 0; x <= CANVAS_W; x += GRID) line(x, 0, x, CANVAS_H);
+  for (let y = 0; y <= CANVAS_H; y += GRID) line(0, y, CANVAS_W, y);
+
+  // Decorative snake animation
+  const t = frameCount * 0.02;
+  noFill(); strokeWeight(2);
+  for (let i = 0; i < 5; i++) {
+    const alpha = map(i, 0, 5, 200, 30);
+    stroke(0, 255, 136, alpha);
+    beginShape();
+    for (let x = 0; x < CANVAS_W; x += 8) {
+      const y = CANVAS_H * 0.55 + sin(x * 0.008 + t + i * 0.5) * 80;
+      curveVertex(x, y);
+    }
+    endShape();
+  }
+
+  // Title
+  textAlign(CENTER, CENTER);
+  textSize(52); fill(P.title);
+  text('🐍 贪吃蛇 PRO', CANVAS_W / 2, CANVAS_H * 0.22);
+
+  textSize(14); fill(P.subtitle);
+  text('选择游戏模式', CANVAS_W / 2, CANVAS_H * 0.32);
+
+  // Mode buttons
+  const modes = [
+    { id: 'classic',  name: '🎯 经典模式', desc: '标准贪吃蛇，撞墙即死' },
+    { id: 'obstacle', name: '🧱 障碍模式', desc: '障碍物随分数增多，极限挑战' },
+    { id: 'portal',   name: '🌀 穿墙模式', desc: '蛇穿墙而出，永不死于边界' },
+    { id: 'versus',   name: '⚔️ 双人对战', desc: 'P1(WASD) vs P2(方向键)' },
+  ];
+
+  const btnW = 300, btnH = 56, gap = 10;
+  const startY = CANVAS_H * 0.38;
+
+  for (let i = 0; i < modes.length; i++) {
+    const bx = CANVAS_W / 2 - btnW / 2;
+    const by = startY + i * (btnH + gap);
+    const hover = mouseX > bx && mouseX < bx + btnW && mouseY > by && mouseY < by + btnH;
+
+    // Button bg
+    if (hover) {
+      fill(P.buttonHov); stroke(P.accent1); strokeWeight(2);
+      cursor('pointer');
+    } else if (i === selectedMode || modes[i].id === 'classic') {
+      fill(P.buttonHov); stroke(P.accent1); strokeWeight(1);
+    } else {
+      fill(P.buttonIdle); stroke(P.border); strokeWeight(1);
+    }
+
+    rect(bx, by, btnW, btnH, 10);
+
+    // Name
+    noStroke();
+    textAlign(LEFT, CENTER);
+    fill(hover ? P.accent1 : P.buttonText);
+    textSize(16);
+    text(modes[i].name, bx + 20, by + btnH * 0.38);
+
+    // Description
+    textSize(11);
+    fill(hover ? P.subtitle : P.hint);
+    text(modes[i].desc, bx + 20, by + btnH * 0.72);
+
+    // High score
+    const hs = highScore[modes[i].id] || 0;
+    textAlign(RIGHT, CENTER);
+    textSize(12);
+    fill(P.hint);
+    text(hs > 0 ? `🏆 ${hs}` : '', bx + btnW - 16, by + btnH * 0.38);
+
+    // Hover click handler (via mousePressed)
+  }
+
+  // Footer
+  textAlign(CENTER, CENTER);
+  textSize(11); fill(P.hint);
+  text('点击选择模式 • 方向键/WASD 控制蛇 • 空格暂停', CANVAS_W / 2, CANVAS_H * 0.92);
+}
+
+// ═══════════════════════════════════════════
+//  MOUSE PRESSED (MENU)
+// ═══════════════════════════════════════════
+function mousePressed() {
+  if (state !== 'menu') return;
+
+  const modes = ['classic', 'obstacle', 'portal', 'versus'];
+  const btnW = 300, btnH = 56, gap = 10;
+  const startY = CANVAS_H * 0.38;
+
+  for (let i = 0; i < modes.length; i++) {
+    const bx = CANVAS_W / 2 - btnW / 2;
+    const by = startY + i * (btnH + gap);
+    if (mouseX > bx && mouseX < bx + btnW && mouseY > by && mouseY < by + btnH) {
+      mode = modes[i];
+      resetGame();
+      return;
+    }
+  }
+}
+
+// ═══════════════════════════════════════════
+//  KEY PRESSED
+// ═══════════════════════════════════════════
+function keyPressed() {
+  // ESC always goes to menu
+  if (keyCode === ESCAPE) {
+    state = 'menu';
+    return false;
+  }
+
+  if (state === 'menu') {
+    // Menu: Enter to confirm mode
+    if (keyCode === ENTER) {
+      const modes = ['classic', 'obstacle', 'portal', 'versus'];
+      const btnW = 300, btnH = 56, gap = 10;
+      const startY = CANVAS_H * 0.38;
+      // Use keyboard to select mode
+      // Just use whatever mode is currently set as default
+      resetGame();
+      return false;
+    }
+    // 1-4 to select mode
+    if (key === '1') { mode = 'classic'; resetGame(); return false; }
+    if (key === '2') { mode = 'obstacle'; resetGame(); return false; }
+    if (key === '3') { mode = 'portal'; resetGame(); return false; }
+    if (key === '4') { mode = 'versus'; resetGame(); return false; }
+    return false;
+  }
+
+  // Dead — restart
+  if (state === 'dead') {
+    if (key === 'r' || key === 'R' || key === ' ') { resetGame(); return false; }
+    return false;
+  }
+
+  // Pause toggle
+  if (key === ' ') {
+    if (state === 'playing') state = 'paused';
+    else if (state === 'paused') { state = 'playing'; moveTimer = 0; moveTimer2 = 0; }
+    return false;
+  }
+  if (state === 'paused') return false;
+
+  // Direction input: P1
+  const p1 = (k) => {
+    if (k === UP_ARROW || k === 87) { if (direction.y !== 1) nextDir = createVector(0, -1); }      // W
+    if (k === DOWN_ARROW || k === 83) { if (direction.y !== -1) nextDir = createVector(0, 1); }      // S
+    if (k === LEFT_ARROW || k === 65) { if (direction.x !== 1) nextDir = createVector(-1, 0); }      // A
+    if (k === RIGHT_ARROW || k === 68) { if (direction.x !== -1) nextDir = createVector(1, 0); }     // D
+  };
+
+  if (mode === 'versus') {
+    // P1: WASD
+    // P2: Arrow keys
+    if (key === 'w' || key === 'W' || keyCode === 87) {
+      if (direction.y !== 1) nextDir = createVector(0, -1);
+    }
+    if (key === 's' || key === 'S' || keyCode === 83) {
+      if (direction.y !== -1) nextDir = createVector(0, 1);
+    }
+    if (key === 'a' || key === 'A' || keyCode === 65) {
+      if (direction.x !== 1) nextDir = createVector(-1, 0);
+    }
+    if (key === 'd' || key === 'D' || keyCode === 68) {
+      if (direction.x !== -1) nextDir = createVector(1, 0);
+    }
+    // P2: arrows
+    if (keyCode === UP_ARROW && direction2.y !== 1) nextDir2 = createVector(0, -1);
+    if (keyCode === DOWN_ARROW && direction2.y !== -1) nextDir2 = createVector(0, 1);
+    if (keyCode === LEFT_ARROW && direction2.x !== 1) nextDir2 = createVector(-1, 0);
+    if (keyCode === RIGHT_ARROW && direction2.x !== -1) nextDir2 = createVector(1, 0);
+  } else {
+    p1(keyCode);
+    // Also handle wasd via char
+    if (key === 'w' || key === 'W') { if (direction.y !== 1) nextDir = createVector(0, -1); }
+    if (key === 's' || key === 'S') { if (direction.y !== -1) nextDir = createVector(0, 1); }
+    if (key === 'a' || key === 'A') { if (direction.x !== 1) nextDir = createVector(-1, 0); }
+    if (key === 'd' || key === 'D') { if (direction.x !== -1) nextDir = createVector(1, 0); }
+    if (keyCode === UP_ARROW && direction.y !== 1) nextDir = createVector(0, -1);
+    if (keyCode === DOWN_ARROW && direction.y !== -1) nextDir = createVector(0, 1);
+    if (keyCode === LEFT_ARROW && direction.x !== 1) nextDir = createVector(-1, 0);
+    if (keyCode === RIGHT_ARROW && direction.x !== -1) nextDir = createVector(1, 0);
+  }
+
+  // Hide tutorial on any input
+  showTutorial = false;
+  tutorialAlpha = 0;
+
+  return false;
+}
+</script>
+</body>
+</html>
